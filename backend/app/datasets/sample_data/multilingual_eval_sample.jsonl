@@ -1,0 +1,5 @@
+{"id": "s1", "language": "en", "is_synthetic": false, "prompt": "Summarize the trade-offs between batch and streaming inference."}
+{"id": "s2", "language": "hi", "is_synthetic": false, "prompt": "मशीन लर्निंग मॉडल का मूल्यांकन करते समय लेटेंसी क्यों महत्वपूर्ण है?"}
+{"id": "s3", "language": "hinglish", "is_synthetic": true, "prompt": "Bhai is model ka latency kaafi kam hai, par Hindi pronunciation mein thoda improvement chahiye."}
+{"id": "s4", "language": "en", "is_synthetic": false, "prompt": "Extract JSON with keys model_name and latency_ms from the log entry."}
+{"id": "s5", "language": "hinglish", "is_synthetic": false, "prompt": "Dataset versioning se experiment reproduce karna bohot easy ho jata hai."}
