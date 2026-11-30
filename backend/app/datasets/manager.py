@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import wave
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings, validate_safe_url
 from app.logging_utils import get_logger
-from app.models import DatasetVersion
+from app.models import BenchmarkRun, DatasetVersion
 
 logger = get_logger("datasets.manager", settings.log_level)
 
@@ -36,6 +37,7 @@ class DatasetImportConfig:
     source_location: str
     required_fields: Optional[List[str]] = None
     allowed_languages: Optional[List[str]] = None  # e.g. ["en", "hi", "hinglish"]
+    transformations: Optional[List[str]] = None  # e.g. ["strip_whitespace", "collapse_spaces", "lowercase_text"]
     is_synthetic: bool = False
     sample_size: Optional[int] = None
     random_seed: int = 42
@@ -44,7 +46,7 @@ class DatasetImportConfig:
 
 
 class DatasetManager:
-    """Manages dataset loading, schema checks, dedup, language filtering, sampling, export, and lineage."""
+    """Manages dataset loading, schema checks, transforms, dedup, language filtering, preview, export, and lineage."""
 
     def __init__(self, db: Session, storage_root: str = "data/processed"):
         self.db = db
@@ -53,7 +55,6 @@ class DatasetManager:
 
     @staticmethod
     def detect_language_tag(text: str, explicit_lang: Optional[str] = None) -> str:
-        """Detect or normalize language tag including English ('en'), Hindi ('hi'), and Hinglish ('hinglish')."""
         if explicit_lang:
             norm = explicit_lang.strip().lower()
             if norm in {"en", "eng", "english"}:
@@ -86,6 +87,45 @@ class DatasetManager:
         return "unknown"
 
     @staticmethod
+    def apply_transformations(record: Dict[str, Any], transformations: Optional[List[str]]) -> Dict[str, Any]:
+        """Apply configurable text/field transformations without mutating original keys unpredictably."""
+        if not transformations:
+            return record
+        updated = dict(record)
+        for key in ("text", "prompt", "question", "transcript", "sentence", "processed_content"):
+            val = updated.get(key)
+            if not isinstance(val, str):
+                continue
+            for step in transformations:
+                if step == "strip_whitespace":
+                    val = val.strip()
+                elif step == "collapse_spaces":
+                    val = re.sub(r"\s+", " ", val).strip()
+                elif step == "lowercase_text":
+                    val = val.lower()
+            updated[key] = val
+        return updated
+
+    @staticmethod
+    def _inspect_audio_file(path: str) -> Dict[str, Any]:
+        info: Dict[str, Any] = {
+            "id": f"audio_{hashlib.sha256(path.encode()).hexdigest()[:12]}",
+            "audio_path": os.path.abspath(path),
+            "file_size_bytes": os.path.getsize(path),
+        }
+        if path.lower().endswith(".wav"):
+            try:
+                with wave.open(path, "rb") as wf:
+                    frames = wf.getnframes()
+                    rate = wf.getframerate() or 16000
+                    info["channels"] = wf.getnchannels()
+                    info["sample_rate"] = rate
+                    info["duration_s"] = round(frames / float(rate), 4)
+            except Exception:
+                pass
+        return info
+
+    @staticmethod
     def _text_for_record(record: Dict[str, Any]) -> str:
         for key in ("text", "prompt", "question", "transcript", "sentence", "processed_content", "content"):
             val = record.get(key)
@@ -100,8 +140,7 @@ class DatasetManager:
 
     @staticmethod
     def _token_set(text: str) -> set[str]:
-        tokens = re.findall(r"[\w\u0900-\u097F]+", text.lower())
-        return set(tokens)
+        return set(re.findall(r"[\w\u0900-\u097F]+", text.lower()))
 
     @classmethod
     def _is_near_duplicate(cls, text: str, seen_token_sets: List[set[str]], threshold: float = 0.85) -> bool:
@@ -110,10 +149,7 @@ class DatasetManager:
             return False
         for prev in seen_token_sets:
             union_len = len(curr | prev)
-            if union_len == 0:
-                continue
-            jaccard = len(curr & prev) / union_len
-            if jaccard >= threshold:
+            if union_len > 0 and (len(curr & prev) / union_len) >= threshold:
                 return True
         return False
 
@@ -140,26 +176,17 @@ class DatasetManager:
             raise ValueError(f"Unsupported file extension '{ext}' for modality '{config.modality}'.")
 
         if ext in AUDIO_EXTENSIONS:
-            return [
-                {
-                    "id": f"audio_{hashlib.sha256(path_or_url.encode()).hexdigest()[:12]}",
-                    "audio_path": os.path.abspath(path_or_url),
-                    "file_size_bytes": os.path.getsize(path_or_url),
-                    "language": config.allowed_languages[0] if config.allowed_languages else "en",
-                }
-            ]
+            meta = self._inspect_audio_file(path_or_url)
+            meta["language"] = config.allowed_languages[0] if config.allowed_languages else "en"
+            return [meta]
 
         if ext == ".jsonl":
             records: List[Dict[str, Any]] = []
             with open(path_or_url, "r", encoding="utf-8") as f:
                 for idx, line in enumerate(f):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    item = json.loads(line)
-                    if not isinstance(item, dict):
-                        item = {"id": f"row_{idx}", "text": str(item)}
-                    records.append(item)
+                    if line.strip():
+                        item = json.loads(line)
+                        records.append(item if isinstance(item, dict) else {"id": f"row_{idx}", "text": str(item)})
             return records
 
         if ext == ".json":
@@ -173,12 +200,10 @@ class DatasetManager:
             raise ValueError("JSON dataset must be a list or dictionary.")
 
         if ext == ".csv":
-            df = pd.read_csv(path_or_url)
-            return df.to_dict(orient="records")
+            return pd.read_csv(path_or_url).to_dict(orient="records")
 
         if ext == ".parquet":
-            df = pd.read_parquet(path_or_url)
-            return df.to_dict(orient="records")
+            return pd.read_parquet(path_or_url).to_dict(orient="records")
 
         raise ValueError(f"Unsupported dataset format: {ext}")
 
@@ -191,7 +216,6 @@ class DatasetManager:
         return [dict(row) for row in subset]
 
     def validate_schema(self, records: List[Dict[str, Any]], required_fields: Optional[List[str]]) -> Tuple[List[Dict[str, Any]], int]:
-        """Filter out records missing required schema keys; return (valid_records, rejected_count)."""
         if not required_fields:
             return records, 0
         valid: List[Dict[str, Any]] = []
@@ -211,7 +235,8 @@ class DatasetManager:
         else:
             raise ValueError(f"Unsupported source_type: {config.source_type}")
 
-        schema_valid, schema_rejected = self.validate_schema(raw_records, config.required_fields)
+        transformed = [self.apply_transformations(r, config.transformations) for r in raw_records]
+        schema_valid, schema_rejected = self.validate_schema(transformed, config.required_fields)
 
         seen_exact: set[str] = set()
         seen_token_sets: List[set[str]] = []
@@ -219,7 +244,6 @@ class DatasetManager:
         exact_dups = 0
         near_dups = 0
         filtered_by_lang = 0
-
         allowed_langs = {lang.lower() for lang in (config.allowed_languages or [])}
 
         for idx, rec in enumerate(schema_valid):
@@ -261,6 +285,7 @@ class DatasetManager:
             "source_type": config.source_type,
             "source_location": config.source_location,
             "parent_dataset_id": config.parent_dataset_id,
+            "transformations": config.transformations or [],
             "random_seed": config.random_seed,
             "raw_count": len(raw_records),
             "schema_rejected": schema_rejected,
@@ -269,6 +294,7 @@ class DatasetManager:
             "filtered_by_language": filtered_by_lang,
             "final_count": len(processed),
             "languages_present": sorted({r["language"] for r in processed}),
+            "benchmark_run_ids": [],
         }
 
         dv = DatasetVersion(
@@ -285,7 +311,6 @@ class DatasetManager:
         self.db.commit()
         self.db.refresh(dv)
 
-        logger.info(f"Created dataset {dv.name}:{dv.version} with {dv.record_count} records")
         return {
             "dataset_id": dv.id,
             "name": dv.name,
@@ -296,6 +321,51 @@ class DatasetManager:
             "is_synthetic": bool(dv.is_synthetic),
             "lineage": lineage,
         }
+
+    def preview_dataset(self, dataset_id: str, limit: int = 10, language: Optional[str] = None) -> Dict[str, Any]:
+        dv = self.db.query(DatasetVersion).filter(DatasetVersion.id == dataset_id).first()
+        if not dv:
+            raise ValueError(f"Dataset not found: {dataset_id}")
+        rows: List[Dict[str, Any]] = []
+        with open(dv.file_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                if language and str(item.get("language", "")).lower() != language.lower():
+                    continue
+                rows.append(item)
+                if len(rows) >= limit:
+                    break
+        return {
+            "dataset_id": dv.id,
+            "name": dv.name,
+            "version": dv.version,
+            "is_synthetic": bool(dv.is_synthetic),
+            "lineage": dv.lineage_json,
+            "preview_records": rows,
+        }
+
+    def link_benchmark_lineage(self, dataset_id: str, benchmark_run_id: str) -> None:
+        dv = self.db.query(DatasetVersion).filter(DatasetVersion.id == dataset_id).first()
+        run = self.db.query(BenchmarkRun).filter(BenchmarkRun.id == benchmark_run_id).first()
+        if not dv:
+            return
+        lineage = dict(dv.lineage_json or {})
+        run_ids = list(lineage.get("benchmark_run_ids") or [])
+        if benchmark_run_id not in run_ids:
+            run_ids.append(benchmark_run_id)
+        lineage["benchmark_run_ids"] = run_ids
+        dv.lineage_json = lineage
+        if run:
+            cfg = dict(run.config_json or {})
+            cfg.setdefault("lineage", {})
+            cfg["lineage"]["dataset_id"] = dv.id
+            cfg["lineage"]["dataset_name"] = dv.name
+            cfg["lineage"]["dataset_version"] = dv.version
+            cfg["lineage"]["source_location"] = lineage.get("source_location")
+            run.config_json = cfg
+        self.db.commit()
 
     def export_dataset(self, dataset_id: str, fmt: str = "jsonl") -> str:
         dv = self.db.query(DatasetVersion).filter(DatasetVersion.id == dataset_id).first()
