@@ -1,14 +1,35 @@
-import asyncio
 import json
 import math
 import os
 import struct
+import subprocess
+import tempfile
 import time
 import wave
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
+
+
+def convert_and_resample_to_wav(input_path: str, output_wav_path: str, sample_rate: int = 16000) -> str:
+    """Convert any audio format/sample rate into mono PCM WAV using ffmpeg."""
+    os.makedirs(os.path.dirname(output_wav_path) or ".", exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        input_path,
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-sample_fmt",
+        "s16",
+        output_wav_path,
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return output_wav_path
 
 
 class BaseLLMAdapter(ABC):
@@ -154,7 +175,12 @@ class OpenAICompatibleLLMAdapter(BaseLLMAdapter):
 class LocalTransformersLLMAdapter(BaseLLMAdapter):
     """Local Hugging Face transformers runtime adapter (no external API required)."""
 
-    def __init__(self, model_name: str = "google/flan-t5-small", endpoint_url: Optional[str] = None, api_key: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str = "google/flan-t5-small",
+        endpoint_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ):
         super().__init__(model_name=model_name, endpoint_url=endpoint_url, api_key=api_key)
         self._tokenizer = None
         self._model = None
@@ -205,7 +231,9 @@ class LocalTransformersLLMAdapter(BaseLLMAdapter):
         max_tokens: int = 256,
         seed: Optional[int] = 42,
     ) -> Iterator[Dict[str, Any]]:
-        result = self.generate(messages=messages, tools=tools, temperature=temperature, max_tokens=max_tokens, seed=seed)
+        result = self.generate(
+            messages=messages, tools=tools, temperature=temperature, max_tokens=max_tokens, seed=seed
+        )
         yield {"token": result["text"], "elapsed_ms": result["ttft_ms"], "is_first_token": True}
         yield {"done": True, "text": result["text"], "total_ms": result["total_ms"]}
 
@@ -218,10 +246,12 @@ class BaseSTTAdapter(ABC):
 
     @abstractmethod
     def transcribe_batch(self, audio_path: str, language: Optional[str] = None) -> Dict[str, Any]:
-        """Return dict with transcript, duration_s, processing_ms, cost_usd."""
+        """Return dict with transcript, duration_s, processing_ms, rtf, cost_usd."""
 
     @abstractmethod
-    def stream_chunks(self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None) -> List[Dict[str, Any]]:
+    def stream_chunks(
+        self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """Process audio chunks sequentially and return partial/final events with timestamps."""
 
 
@@ -254,31 +284,37 @@ class FasterWhisperSTTAdapter(BaseSTTAdapter):
             "cost_usd": 0.0,
         }
 
-    def stream_chunks(self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None) -> List[Dict[str, Any]]:
-        import tempfile
-
+    def stream_chunks(
+        self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         start = time.perf_counter()
         events: List[Dict[str, Any]] = []
         accumulated = bytearray()
         first_partial_ms: Optional[float] = None
+        last_transcript = ""
 
         for idx, chunk in enumerate(audio_chunks):
             accumulated.extend(chunk)
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-                with wave.open(tmp.name, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(sample_rate)
-                    wf.writeframes(bytes(accumulated))
-                res = self.transcribe_batch(tmp.name, language=language)
+            is_last = idx == len(audio_chunks) - 1
+            if is_last or idx == 0 or (idx % 3 == 0):
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
+                    with wave.open(tmp.name, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(sample_rate)
+                        wf.writeframes(bytes(accumulated))
+                    res = self.transcribe_batch(tmp.name, language=language)
+                    last_transcript = str(res.get("transcript", ""))
+
             elapsed_ms = (time.perf_counter() - start) * 1000.0
-            if first_partial_ms is None and res["transcript"]:
+            if first_partial_ms is None and last_transcript:
                 first_partial_ms = elapsed_ms
+
             events.append(
                 {
                     "chunk_index": idx,
-                    "is_final": idx == len(audio_chunks) - 1,
-                    "transcript": res["transcript"],
+                    "is_final": is_last,
+                    "transcript": last_transcript,
                     "elapsed_ms": elapsed_ms,
                     "ttft_partial_ms": first_partial_ms,
                 }
@@ -306,7 +342,9 @@ class WaveEnergyFallbackSTTAdapter(BaseSTTAdapter):
             "cost_usd": 0.0,
         }
 
-    def stream_chunks(self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None) -> List[Dict[str, Any]]:
+    def stream_chunks(
+        self, audio_chunks: List[bytes], sample_rate: int = 16000, language: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         start = time.perf_counter()
         events: List[Dict[str, Any]] = []
         total_bytes = 0
@@ -338,7 +376,7 @@ class BaseTTSAdapter(ABC):
 
 
 class GTTSTTSAdapter(BaseTTSAdapter):
-    """Uses gTTS when installed to generate real speech audio."""
+    """Generates real speech audio via gTTS and converts it to mono 16kHz WAV via ffmpeg."""
 
     def synthesize(self, text: str, output_wav_path: str, language: str = "en") -> Dict[str, Any]:
         from gtts import gTTS
@@ -346,32 +384,33 @@ class GTTSTTSAdapter(BaseTTSAdapter):
         lang_map = {"en": "en", "hi": "hi", "hinglish": "hi"}
         target_lang = lang_map.get(language.lower(), "en")
         os.makedirs(os.path.dirname(output_wav_path) or ".", exist_ok=True)
+
         t0 = time.perf_counter()
         tts = gTTS(text=text, lang=target_lang)
-        mp3_tmp = f"{output_wav_path}.mp3"
-        tts.save(mp3_tmp)
-        ttfb_ms = (time.perf_counter() - t0) * 1000.0
-
-        # Convert/wrap into valid PCM WAV header if pydub/ffmpeg isn't present so downstream checks always work
-        with wave.open(output_wav_path, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(16000)
-            est_samples = max(16000, len(text) * 400)
-            wf.writeframes(b"\x00\x00" * est_samples)
-
-        if os.path.exists(mp3_tmp):
-            os.remove(mp3_tmp)
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_mp3:
+            mp3_path = tmp_mp3.name
+        try:
+            tts.save(mp3_path)
+            ttfb_ms = (time.perf_counter() - t0) * 1000.0
+            convert_and_resample_to_wav(mp3_path, output_wav_path, sample_rate=16000)
+        finally:
+            if os.path.exists(mp3_path):
+                os.remove(mp3_path)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
-        audio_duration_s = max(len(text) * 0.06, 0.5)
+        duration_s = 0.5
+        with wave.open(output_wav_path, "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate() or 16000
+            duration_s = max(frames / float(rate), 0.1)
+
         return {
             "audio_path": output_wav_path,
             "ttfb_ms": ttfb_ms,
             "first_playable_ms": ttfb_ms,
             "total_ms": total_ms,
-            "audio_duration_s": audio_duration_s,
-            "rtf": (total_ms / 1000.0) / audio_duration_s,
+            "audio_duration_s": duration_s,
+            "rtf": (total_ms / 1000.0) / duration_s,
             "cost_per_minute_usd": 0.0,
             "evaluation_note": "Automated intelligibility metrics are proxies, not human MOS.",
         }
