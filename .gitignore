@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Environment & secrets
+.env
+*.pem
+*.key
+
+# Local storage & artifacts
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Frontend / Node
+node_modules/
+dist/
+.next/
+
+# OS / Editors
+.DS_Store
+.vscode/
+.idea/
