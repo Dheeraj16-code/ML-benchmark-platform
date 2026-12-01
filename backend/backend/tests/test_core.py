@@ -260,3 +260,5 @@ def test_transient_429_503_retry_and_idempotent_experiment_run(tmp_path: Path):
     )
     assert second_run.get("idempotent_hit") is True
     assert second_run["metrics"]["successful_samples"] == 2
+
+   PYTHONPATH=backend pytest -v tests/test_core.py
