@@ -10,6 +10,15 @@ type ScreenKey =
   | "drilldown"
   | "reporting";
 
+type BenchmarkRunRecord = {
+  id: string;
+  name: string;
+  modality: string;
+  model_name: string;
+  status: string;
+  metrics?: Record<string, unknown>;
+};
+
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE ||
   "http://localhost:8000";
@@ -34,14 +43,28 @@ const REGISTERED_MODELS = [
   { id: "tts-tone-cadence", modality: "TTS", adapter: "ToneCadenceTTSAdapter", mode: "local PCM WAV" },
 ];
 
+function resolveMediaUrl(rawPathOrRel: string): string {
+  const trimmed = rawPathOrRel.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+  const idx = trimmed.indexOf("data/processed/");
+  if (idx >= 0) {
+    const rel = trimmed.slice(idx + "data/processed/".length).replace(/^\/+/, "");
+    return `${API_BASE}/media/${rel}`;
+  }
+  return `${API_BASE}/media/${trimmed.replace(/^\/+/, "")}`;
+}
+
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenKey>("overview");
   const [health, setHealth] = useState<Record<string, unknown> | null>(null);
   const [records, setRecords] = useState<Array<Record<string, unknown>>>([]);
   const [datasets, setDatasets] = useState<Array<Record<string, unknown>>>([]);
   const [previewData, setPreviewData] = useState<Record<string, unknown> | null>(null);
-  const [benchmarks, setBenchmarks] = useState<Array<Record<string, unknown>>>([]);
+  const [benchmarks, setBenchmarks] = useState<BenchmarkRunRecord[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>("");
+  const [compareRunAId, setCompareRunAId] = useState<string>("");
+  const [compareRunBId, setCompareRunBId] = useState<string>("");
   const [jobLookupId, setJobLookupId] = useState<string>("");
   const [jobDetail, setJobDetail] = useState<Record<string, unknown> | null>(null);
   const [failureReport, setFailureReport] = useState<Record<string, unknown> | null>(null);
@@ -55,8 +78,11 @@ export default function App() {
   const [dsVersion, setDsVersion] = useState<string>("v1");
   const [dsLocation, setDsLocation] = useState<string>("sample_data/multilingual_eval_sample.jsonl");
   const [dsSynthetic, setDsSynthetic] = useState<boolean>(false);
+  const [benchModality, setBenchModality] = useState<"llm" | "stt" | "tts">("tts");
+  const [benchModelName, setBenchModelName] = useState<string>("tone_cadence_v1");
+  const [benchDatasetId, setBenchDatasetId] = useState<string>("");
   const [loadRequestsPerLevel, setLoadRequestsPerLevel] = useState<number>(15);
-  const [audioPlayPath, setAudioPlayPath] = useState<string>("");
+  const [audioRelPath, setAudioRelPath] = useState<string>("tts_audio/tone_cadence_v1_0.wav");
 
   async function apiFetch(path: string, init?: RequestInit) {
     setErrorMessage("");
@@ -81,11 +107,17 @@ export default function App() {
       ]);
       setHealth(h);
       setRecords(Array.isArray(r.records) ? r.records : []);
-      setDatasets(Array.isArray(d.datasets) ? d.datasets : []);
-      const runs = Array.isArray(b.runs) ? b.runs : [];
+      const dsList = Array.isArray(d.datasets) ? d.datasets : [];
+      setDatasets(dsList);
+      if (dsList.length > 0 && !benchDatasetId) {
+        setBenchDatasetId(String(dsList[0].id));
+      }
+      const runs: BenchmarkRunRecord[] = Array.isArray(b.runs) ? b.runs : [];
       setBenchmarks(runs);
-      if (runs.length > 0 && !selectedRunId) {
-        setSelectedRunId(String(runs[0].id));
+      if (runs.length > 0) {
+        if (!selectedRunId) setSelectedRunId(String(runs[0].id));
+        if (!compareRunAId) setCompareRunAId(String(runs[0].id));
+        if (!compareRunBId) setCompareRunBId(String(runs[1]?.id || runs[0].id));
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to load backend state.");
@@ -99,6 +131,15 @@ export default function App() {
   const selectedRun = useMemo(
     () => benchmarks.find((r) => String(r.id) === selectedRunId) || benchmarks[0] || null,
     [benchmarks, selectedRunId]
+  );
+
+  const runA = useMemo(
+    () => benchmarks.find((r) => String(r.id) === compareRunAId) || null,
+    [benchmarks, compareRunAId]
+  );
+  const runB = useMemo(
+    () => benchmarks.find((r) => String(r.id) === compareRunBId) || null,
+    [benchmarks, compareRunBId]
   );
 
   async function handleSubmitScrapeJob(e: React.FormEvent) {
@@ -153,6 +194,27 @@ export default function App() {
       setActiveScreen("datasets");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Preview failed.");
+    }
+  }
+
+  async function handleTriggerBenchmark(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const res = await apiFetch("/benchmarks/run", {
+        method: "POST",
+        body: JSON.stringify({
+          run_name: `${benchModality}_${benchModelName}`,
+          modality: benchModality,
+          model_name: benchModelName,
+          dataset_id: benchDatasetId || null,
+          streaming: benchModality !== "tts",
+        }),
+      });
+      setJobLookupId(String(res.job_id));
+      setStatusMessage(`Queued ${benchModality.toUpperCase()} benchmark job ${res.job_id}`);
+      await refreshAll();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Benchmark job failed.");
     }
   }
 
@@ -239,6 +301,22 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
+  async function copyShareableSummary() {
+    const summaryText = [
+      `ML Research & Benchmarking Platform Summary`,
+      `Datasets: ${datasets.length} | Scraped Records: ${records.length} | Recorded Runs: ${benchmarks.length}`,
+      selectedRun ? `Selected Run: ${selectedRun.name} (${selectedRun.modality} / ${selectedRun.model_name})` : "Selected Run: None",
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setStatusMessage("Copied shareable summary to clipboard.");
+    } catch {
+      setStatusMessage("Summary prepared in reporting view.");
+    }
+  }
+
+  const audioUrl = resolveMediaUrl(audioRelPath);
+
   return (
     <div style={{ fontFamily: "system-ui, -apple-system, sans-serif", maxWidth: 1200, margin: "0 auto", padding: 20 }}>
       <header style={{ borderBottom: "1px solid #d1d5db", paddingBottom: 12, marginBottom: 16 }}>
@@ -281,7 +359,7 @@ export default function App() {
       {activeScreen === "overview" && (
         <section>
           <h2>1. Research Overview</h2>
-          <p>Live counts from PostgreSQL/FastAPI (no hardcoded benchmark scores):</p>
+          <p>Live counts from PostgreSQL/FastAPI (zero hardcoded benchmark scores):</p>
           <ul>
             <li><strong>API Health:</strong> {health ? String(health.status) : "Checking..."}</li>
             <li><strong>Scraped Records:</strong> {records.length}</li>
@@ -344,6 +422,12 @@ export default function App() {
               >
                 Export JSONL
               </a>
+              <a
+                href={`${API_BASE}/datasets/${String(d.id)}/export?fmt=csv`}
+                style={{ marginLeft: 8 }}
+              >
+                Export CSV
+              </a>
             </div>
           ))}
 
@@ -384,6 +468,39 @@ export default function App() {
       {activeScreen === "builder" && (
         <section>
           <h2>5. Experiment Builder, Failure Scenarios &amp; Load Suite</h2>
+          <form onSubmit={handleTriggerBenchmark} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+            <select
+              value={benchModality}
+              onChange={(e) => setBenchModality(e.target.value as "llm" | "stt" | "tts")}
+              style={{ padding: 6 }}
+            >
+              <option value="llm">llm</option>
+              <option value="stt">stt</option>
+              <option value="tts">tts</option>
+            </select>
+            <input
+              value={benchModelName}
+              onChange={(e) => setBenchModelName(e.target.value)}
+              placeholder="Model name"
+              style={{ padding: 6 }}
+            />
+            <select
+              value={benchDatasetId}
+              onChange={(e) => setBenchDatasetId(e.target.value)}
+              style={{ padding: 6, minWidth: 200 }}
+            >
+              <option value="">Default prompts</option>
+              {datasets.map((d) => (
+                <option key={String(d.id)} value={String(d.id)}>
+                  {String(d.name)}:{String(d.version)}
+                </option>
+              ))}
+            </select>
+            <button type="submit" style={{ padding: "6px 12px", cursor: "pointer" }}>
+              Run Modality Benchmark
+            </button>
+          </form>
+
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
             <button onClick={handleRunFailures} style={{ padding: "8px 14px", cursor: "pointer" }}>
               Run All 7 Failure Scenarios
@@ -441,30 +558,36 @@ export default function App() {
         <section>
           <h2>6. Benchmark Comparison</h2>
           {benchmarks.length === 0 ? (
-            <p>No benchmark or load runs recorded yet. Run a load test or benchmark job first.</p>
+            <p>No benchmark or load runs recorded yet. Run a benchmark or load test first.</p>
           ) : (
-            <table border={1} cellPadding={8} style={{ borderCollapse: "collapse", width: "100%" }}>
-              <thead>
-                <tr>
-                  <th>Run ID</th>
-                  <th>Name</th>
-                  <th>Modality</th>
-                  <th>Model</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {benchmarks.map((b) => (
-                  <tr key={String(b.id)}>
-                    <td>{String(b.id)}</td>
-                    <td>{String(b.name)}</td>
-                    <td>{String(b.modality)}</td>
-                    <td>{String(b.model_name)}</td>
-                    <td>{String(b.status)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+                <label>
+                  Run A:{" "}
+                  <select value={compareRunAId} onChange={(e) => setCompareRunAId(e.target.value)} style={{ padding: 6 }}>
+                    {benchmarks.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name} ({b.id.slice(0, 8)})</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Run B:{" "}
+                  <select value={compareRunBId} onChange={(e) => setCompareRunBId(e.target.value)} style={{ padding: 6 }}>
+                    {benchmarks.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name} ({b.id.slice(0, 8)})</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <pre style={{ background: "#f9fafb", padding: 12, borderRadius: 6, maxHeight: 320, overflow: "auto" }}>
+                  {JSON.stringify(runA, null, 2)}
+                </pre>
+                <pre style={{ background: "#f9fafb", padding: 12, borderRadius: 6, maxHeight: 320, overflow: "auto" }}>
+                  {JSON.stringify(runB, null, 2)}
+                </pre>
+              </div>
+            </>
           )}
         </section>
       )}
@@ -476,8 +599,8 @@ export default function App() {
             <label style={{ marginRight: 8 }}>Select Benchmark Run:</label>
             <select value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)} style={{ padding: 6 }}>
               {benchmarks.map((b) => (
-                <option key={String(b.id)} value={String(b.id)}>
-                  {String(b.name)} — {String(b.model_name)} ({String(b.id).slice(0, 8)})
+                <option key={b.id} value={b.id}>
+                  {b.name} — {b.model_name} ({b.id.slice(0, 8)})
                 </option>
               ))}
             </select>
@@ -485,12 +608,12 @@ export default function App() {
 
           <div style={{ marginBottom: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <input
-              value={audioPlayPath}
-              onChange={(e) => setAudioPlayPath(e.target.value)}
-              placeholder="Optional local WAV audio URL/path for playback"
-              style={{ padding: 6, minWidth: 320 }}
+              value={audioRelPath}
+              onChange={(e) => setAudioRelPath(e.target.value)}
+              placeholder="Relative path under data/processed, e.g. tts_audio/tone_cadence_v1_0.wav"
+              style={{ padding: 6, minWidth: 360 }}
             />
-            {audioPlayPath && <audio controls src={audioPlayPath} />}
+            {audioUrl && <audio controls src={audioUrl} />}
           </div>
 
           {jobDetail && (
@@ -519,6 +642,9 @@ export default function App() {
             </button>
             <button onClick={() => downloadExport("csv")} style={{ padding: "8px 14px", cursor: "pointer" }}>
               Download CSV Summary
+            </button>
+            <button onClick={copyShareableSummary} style={{ padding: "8px 14px", cursor: "pointer" }}>
+              Copy Shareable Summary
             </button>
           </div>
         </section>
