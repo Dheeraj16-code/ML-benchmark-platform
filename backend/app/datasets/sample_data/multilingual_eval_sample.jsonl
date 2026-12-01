@@ -1,5 +1,3 @@
-{"id": "s1", "language": "en", "is_synthetic": false, "prompt": "Summarize the trade-offs between batch and streaming inference."}
-{"id": "s2", "language": "hi", "is_synthetic": false, "prompt": "मशीन लर्निंग मॉडल का मूल्यांकन करते समय लेटेंसी क्यों महत्वपूर्ण है?"}
-{"id": "s3", "language": "hinglish", "is_synthetic": true, "prompt": "Bhai is model ka latency kaafi kam hai, par Hindi pronunciation mein thoda improvement chahiye."}
-{"id": "s4", "language": "en", "is_synthetic": false, "prompt": "Extract JSON with keys model_name and latency_ms from the log entry."}
-{"id": "s5", "language": "hinglish", "is_synthetic": false, "prompt": "Dataset versioning se experiment reproduce karna bohot easy ho jata hai."}
+{"id": "eval_1", "language": "en", "prompt": "Summarize why reproducible ML benchmarks separate queueing latency from model inference time.", "expected": "latency", "require_json": false, "is_synthetic": false}
+{"id": "eval_2", "language": "hi", "prompt": "कृपया एक संक्षिप्त उत्तर दें: डेटासेट संस्करण (versioning) क्यों आवश्यक है?", "expected": "संस्करण", "require_json": false, "is_synthetic": false}
+{"id": "eval_3", "language": "hinglish", "prompt": "Aaj ka model evaluation run fast aur deterministic kaise rakhein?", "expected": "deterministic", "require_json": false, "is_synthetic": true}
