@@ -1,3 +1,4 @@
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -5,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -19,7 +21,9 @@ from app.tasks import run_demo_job
 
 logger = get_logger("api.main", settings.log_level)
 
-app = FastAPI(title="ML Research & Benchmarking Platform API", version="0.3.0")
+os.makedirs("data/processed", exist_ok=True)
+
+app = FastAPI(title="ML Research & Benchmarking Platform API", version="0.3.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -27,6 +31,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.mount("/media", StaticFiles(directory="data/processed"), name="media")
 
 
 @app.on_event("startup")
@@ -59,6 +64,18 @@ class DatasetImportRequest(BaseModel):
     random_seed: int = 42
     hf_split: str = "train"
     parent_dataset_id: Optional[str] = None
+
+
+class BenchmarkRunRequest(BaseModel):
+    run_name: Optional[str] = None
+    modality: str = Field(..., pattern="^(llm|stt|tts)$")
+    model_name: str
+    model_version: str = "1.0"
+    dataset_id: Optional[str] = None
+    endpoint_url: Optional[str] = None
+    streaming: bool = False
+    context_lengths: List[int] = Field(default_factory=lambda: [1000])
+    random_seed: int = 42
 
 
 class LoadSuiteRequest(BaseModel):
@@ -223,7 +240,41 @@ def export_dataset(
         out_path = mgr.export_dataset(dataset_id=dataset_id, fmt=fmt)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    return FileResponse(path=out_path, filename=out_path.split("/")[-1], media_type="application/octet-stream")
+    media_types = {
+        "jsonl": "application/x-ndjson",
+        "json": "application/json",
+        "csv": "text/csv",
+        "parquet": "application/octet-stream",
+    }
+    return FileResponse(
+        path=out_path,
+        filename=os.path.basename(out_path),
+        media_type=media_types.get(fmt, "application/octet-stream"),
+    )
+
+
+@app.post("/benchmarks/run", dependencies=[Depends(verify_api_key)])
+def queue_benchmark_run(
+    req: BenchmarkRunRequest,
+    db: Session = Depends(get_db),
+    x_correlation_id: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    corr_id = x_correlation_id or str(uuid.uuid4())
+    job = JobRecord(
+        job_type="benchmark",
+        correlation_id=corr_id,
+        status="QUEUED",
+        progress=0.0,
+        payload_json=req.model_dump(),
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    try:
+        run_demo_job.apply_async(args=[job.id, corr_id], task_id=job.id)
+    except Exception as exc:
+        logger.warning(f"Broker unavailable during benchmark submission; job persisted as QUEUED: {exc}")
+    return {"job_id": job.id, "status": job.status, "correlation_id": corr_id}
 
 
 @app.post("/failures/run-all", dependencies=[Depends(verify_api_key)])
@@ -287,5 +338,3 @@ def list_benchmarks(db: Session = Depends(get_db)) -> Dict[str, Any]:
             for r in runs
         ],
     }
-    
-
