@@ -31,3 +31,4 @@ jobs:
           APP_ENV: test
           LOG_LEVEL: WARNING
         run: pytest -v
+
