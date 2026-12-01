@@ -1,4 +1,4 @@
-name: ML Platform CI
+name: Machine Learning Platform CI
 
 on:
   push:
