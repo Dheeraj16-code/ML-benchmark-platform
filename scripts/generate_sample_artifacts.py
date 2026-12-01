@@ -113,3 +113,5 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
+PYTHONPATH=backend python scripts/generate_sample_artifacts.py
