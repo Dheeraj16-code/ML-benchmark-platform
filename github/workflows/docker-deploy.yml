@@ -1,0 +1,38 @@
+name: Docker Compose Build & Deploy Check
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  validate-compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate docker-compose configuration
+        run: docker compose config -q
+
+      - name: Build backend and frontend container images
+        run: |
+          docker compose build backend worker frontend
+
+  # Optional: Enable this job once you configure VM_HOST, VM_USER, and VM_SSH_KEY in GitHub Secrets
+  deploy-vm:
+    needs: validate-compose
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_VM_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy via SSH to target host
+        uses: appleboy/ssh-action@v1.1.0
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          script: |
+            cd /opt/ml-benchmark-platform
+            git pull origin main
+            docker compose up -d --build
