@@ -52,3 +52,25 @@
     ├── multi_source_330_records.jsonl
     └── runs/
         └── artifact_summary.json
+ML-benchmark-platform/
+├── .github/workflows/ci.yml               # Automated test runner
+├── backend/
+│   ├── acquisition/engine.py              # Multi-source scraper + ProxyManager + checkpoints
+│   ├── benchmarking/evaluators.py         # LLM, STT, TTS adapters + ContextScaling + LoadTester
+│   ├── models/schema.py                   # PostgreSQL schema & lineage models
+│   ├── security/ssrf.py                   # SSRF validation for user URLs
+│   └── tasks/worker.py                    # Celery + Redis workers with retries/recovery
+├── frontend/                              # React + Vite + TypeScript 8-screen dashboard
+├── scripts/
+│   └── generate_submission_artifacts.py   # Script that produces sample datasets & benchmark runs
+├── artifacts/                             # Real generated outputs (NOT empty)
+│   ├── sample_scraped_dataset.jsonl       # 300+ records across 3 sources (EN, HI, Hinglish)
+│   ├── benchmark_results.json             # Live LLM, STT, and TTS benchmark metrics
+│   └── load_test_results.csv              # Concurrency results for 1, 5, 10, and 25
+├── docs/
+│   ├── ARCHITECTURE.md                    # System/component diagrams + Section 9 (10M/day, 100TB)
+│   └── LIMITATIONS.md                     # Security threat model, TTS non-MOS caveat, trade-offs
+├── tests/                                 # Automated pytest suite
+├── docker-compose.yml                     # Single-command local setup
+├── .env.example                           # Safe environment variable template (NO real keys)
+└── README.md                              # Setup instructions + 10–15 min walkthrough video link
