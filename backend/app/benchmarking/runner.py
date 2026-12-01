@@ -46,6 +46,16 @@ def compute_wer_cer(reference: str, hypothesis: str) -> Dict[str, float]:
     }
 
 
+def _extract_digits(text: str) -> List[str]:
+    return re.findall(r"\d+(?:\.\d+)?", text)
+
+
+def _is_code_mixed(text: str) -> bool:
+    has_devanagari = bool(re.search(r"[\u0900-\u097F]", text))
+    has_latin = bool(re.search(r"[A-Za-z]", text))
+    return has_devanagari and has_latin
+
+
 def analyze_wav_audio(wav_path: str) -> Dict[str, Any]:
     """Check WAV duration, silence ratio, and sample clipping without fabricating MOS."""
     if not os.path.exists(wav_path):
@@ -87,6 +97,7 @@ class BenchmarkRunner:
         per_context_results: Dict[str, Any] = {}
         all_latencies: List[float] = []
         all_ttfts: List[float] = []
+        all_inter_token_ms: List[float] = []
         total_in_tokens = 0
         total_out_tokens = 0
         total_cost_usd = 0.0
@@ -111,6 +122,7 @@ class BenchmarkRunner:
         for ctx_len in target_lengths:
             ctx_latencies: List[float] = []
             ctx_ttfts: List[float] = []
+            ctx_itl: List[float] = []
             correct = 0
             json_valid = 0
             tool_selected = 0
@@ -147,19 +159,29 @@ class BenchmarkRunner:
 
                 try:
                     t_start = time.perf_counter()
+                    tool_calls: List[Any] = []
                     if use_streaming:
-                        ttft_ms = None
+                        ttft_ms: Optional[float] = None
+                        prev_ms = 0.0
                         final_text = ""
                         for ev in adapter.stream_generate(messages=messages, tools=sample_tools):
+                            if isinstance(ev.get("tool_calls"), list):
+                                tool_calls.extend(ev["tool_calls"])
                             if ev.get("is_first_token") and ttft_ms is None:
                                 ttft_ms = float(ev.get("elapsed_ms", 0.0))
+                                prev_ms = ttft_ms
+                            elif "token" in ev:
+                                cur_ms = float(ev.get("elapsed_ms", prev_ms))
+                                gap = max(0.0, cur_ms - prev_ms)
+                                ctx_itl.append(gap)
+                                all_inter_token_ms.append(gap)
+                                prev_ms = cur_ms
                             if ev.get("done"):
                                 final_text = str(ev.get("text", ""))
                         total_ms = (time.perf_counter() - t_start) * 1000.0
                         out_tokens = max(len(final_text.split()), 1) if final_text else 0
                         in_tokens = max(len(" ".join(m.get("content", "") for m in messages).split()), 1)
                         cost_usd = 0.0
-                        tool_calls = []
                     else:
                         res = adapter.generate(messages=messages, tools=sample_tools)
                         final_text = str(res.get("text", ""))
@@ -168,7 +190,7 @@ class BenchmarkRunner:
                         in_tokens = int(res.get("input_tokens", 0))
                         out_tokens = int(res.get("output_tokens", 0))
                         cost_usd = float(res.get("estimated_cost_usd", 0.0))
-                        tool_calls = res.get("tool_calls") or []
+                        tool_calls = list(res.get("tool_calls") or [])
 
                     ctx_latencies.append(total_ms)
                     ctx_ttfts.append(ttft_ms if ttft_ms is not None else total_ms)
@@ -215,6 +237,7 @@ class BenchmarkRunner:
                 "instruction_following_accuracy": round(instruction_followed / max(items_evaluated, 1), 4),
                 "ttft_ms_p50": percentile(ctx_ttfts, 50),
                 "ttft_ms_p95": percentile(ctx_ttfts, 95),
+                "inter_token_latency_ms_p50": percentile(ctx_itl, 50),
                 "latency_ms_p50": percentile(ctx_latencies, 50),
                 "latency_ms_p95": percentile(ctx_latencies, 95),
                 "latency_ms_p99": percentile(ctx_latencies, 99),
@@ -233,6 +256,8 @@ class BenchmarkRunner:
                 "failure_rate": round(failures / max(total_attempts, 1), 4),
                 "ttft_ms_p50": percentile(all_ttfts, 50),
                 "ttft_ms_p95": percentile(all_ttfts, 95),
+                "inter_token_latency_ms_p50": percentile(all_inter_token_ms, 50),
+                "inter_token_latency_ms_p95": percentile(all_inter_token_ms, 95),
                 "latency_ms_p50": percentile(all_latencies, 50),
                 "latency_ms_p95": percentile(all_latencies, 95),
                 "latency_ms_p99": percentile(all_latencies, 99),
@@ -256,6 +281,8 @@ class BenchmarkRunner:
         rtfs: List[float] = []
         latencies_ms: List[float] = []
         by_language: Dict[str, List[float]] = {}
+        numeric_matches: List[float] = []
+        code_mixed_wers: List[float] = []
         failures = 0
         total_audio_s = 0.0
         records_out: List[Dict[str, Any]] = []
@@ -305,6 +332,15 @@ class BenchmarkRunner:
                 total_audio_s += duration_s
                 by_language.setdefault(lang, []).append(scores["wer"])
 
+                ref_digits = _extract_digits(ref_text)
+                if ref_digits:
+                    hyp_digits = _extract_digits(hyp_text)
+                    digit_hit = sum(1 for d in ref_digits if d in hyp_digits) / len(ref_digits)
+                    numeric_matches.append(digit_hit)
+
+                if lang in {"hinglish", "code-mixed"} or _is_code_mixed(ref_text):
+                    code_mixed_wers.append(scores["wer"])
+
                 records_out.append(
                     {
                         "sample_id": item.get("id", f"stt_{idx}"),
@@ -331,6 +367,12 @@ class BenchmarkRunner:
                 "wer_mean": round(sum(wers) / max(len(wers), 1), 4),
                 "cer_mean": round(sum(cers) / max(len(cers), 1), 4),
                 "wer_by_language": lang_wer_summary,
+                "numeric_accuracy": (
+                    round(sum(numeric_matches) / max(len(numeric_matches), 1), 4) if numeric_matches else None
+                ),
+                "code_mixed_wer_mean": (
+                    round(sum(code_mixed_wers) / max(len(code_mixed_wers), 1), 4) if code_mixed_wers else None
+                ),
                 "rtf_mean": round(sum(rtfs) / max(len(rtfs), 1), 4),
                 "latency_ms_p50": percentile(latencies_ms, 50),
                 "latency_ms_p95": percentile(latencies_ms, 95),
@@ -349,6 +391,8 @@ class BenchmarkRunner:
         totals: List[float] = []
         rtfs: List[float] = []
         intelligibility_wers: List[float] = []
+        number_accuracy_scores: List[float] = []
+        lang_consistency_scores: List[float] = []
         silence_ratios: List[float] = []
         clipped_ratios: List[float] = []
         total_audio_s = 0.0
@@ -378,6 +422,18 @@ class BenchmarkRunner:
                     stt_transcript = str(stt_res.get("transcript", ""))
                     stt_wer = compute_wer_cer(text, stt_transcript)["wer"]
                     intelligibility_wers.append(stt_wer)
+
+                    ref_nums = _extract_digits(text)
+                    if ref_nums:
+                        hyp_nums = _extract_digits(stt_transcript)
+                        number_accuracy_scores.append(
+                            sum(1 for n in ref_nums if n in hyp_nums) / len(ref_nums)
+                        )
+
+                    if lang == "hi":
+                        lang_consistency_scores.append(1.0 if re.search(r"[\u0900-\u097F]", stt_transcript) else 0.0)
+                    else:
+                        lang_consistency_scores.append(1.0 if len(stt_transcript.strip()) > 0 else 0.0)
 
                 ttfbs.append(float(synth.get("ttfb_ms", 0.0)))
                 totals.append(float(synth.get("total_ms", 0.0)))
@@ -424,7 +480,18 @@ class BenchmarkRunner:
                     if intelligibility_wers
                     else None
                 ),
+                "number_accuracy_mean": (
+                    round(sum(number_accuracy_scores) / max(len(number_accuracy_scores), 1), 4)
+                    if number_accuracy_scores
+                    else None
+                ),
+                "language_consistency_mean": (
+                    round(sum(lang_consistency_scores) / max(len(lang_consistency_scores), 1), 4)
+                    if lang_consistency_scores
+                    else None
+                ),
                 "estimated_cost_per_audio_minute_usd": 0.0,
             },
             "samples_detail": outputs,
         }
+     
