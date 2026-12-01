@@ -1,34 +1,52 @@
-name: Machine Learning Platform CI
+name: ML Benchmark Platform CI
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ "**" ]
+    branches: [ "main" ]
 
 jobs:
-  test-backend:
+  test-and-artifacts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install system ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
+          if [ -f backend/requirements.txt ]; then
+            pip install -r backend/requirements.txt
+          fi
+          pip install pytest httpx
 
-      - name: Run pytest test suite
+      - name: Run pytest suite inside backend
         working-directory: backend
-        env:
-          APP_ENV: test
-          LOG_LEVEL: WARNING
         run: pytest -v
 
+      - name: Generate sample records and run artifacts
+        env:
+          PYTHONPATH: backend
+        run: |
+          if [ -f scripts/generate_sample_artifacts.py ]; then
+            python scripts/generate_sample_artifacts.py
+          fi
+
+      - name: Upload generated sample artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-sample-artifacts
+          path: sample_data/
+          if-no-files-found: ignore
