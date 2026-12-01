@@ -1,0 +1,39 @@
+# 1. Normalize nested paths from the zip archive
+if [ -d "backend/app/backend/app" ]; then
+  cp -rn backend/app/backend/app/* backend/app/
+  rm -rf backend/app/backend
+fi
+
+if [ -d "backend/backend/tests" ]; then
+  mkdir -p backend/tests
+  cp -rn backend/backend/tests/* backend/tests/
+  rm -rf backend/backend
+fi
+
+if [ -d "execution" ]; then
+  mkdir -p backend/app/execution
+  cp -rn execution/* backend/app/execution/
+  rm -rf execution
+fi
+
+if [ -d "github" ]; then
+  mkdir -p .github
+  cp -rn github/* .github/
+  rm -rf github
+fi
+
+rm -f "Backend Foundation + Security + Structured Logging" "frontend/react"
+touch backend/app/__init__.py backend/app/acquisition/__init__.py backend/app/datasets/__init__.py backend/app/benchmarking/__init__.py backend/app/execution/__init__.py backend/tests/__init__.py
+
+# 2. Run unit and API tests
+cd backend && pytest -v && cd ..
+
+# 3. Generate 300+ multi-source sample records and real run artifacts
+PYTHONPATH=backend python scripts/generate_sample_artifacts.py
+
+# 4. Initialize git (if needed), commit, and push to GitHub
+git init -b main || git checkout -B main
+git add .
+git commit -m "Complete full-stack ML research and benchmarking platform"
+git remote add origin <YOUR_GITHUB_REPO_URL>
+git push -u origin main
