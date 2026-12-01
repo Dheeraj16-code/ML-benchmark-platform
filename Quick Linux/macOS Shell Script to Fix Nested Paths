@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -e
+
+# Flatten nested backend/app/backend/app if present
+if [ -d "backend/app/backend/app" ]; then
+  cp -rn backend/app/backend/app/* backend/app/
+  rm -rf backend/app/backend
+fi
+
+# Move nested backend/backend/tests if present
+if [ -d "backend/backend/tests" ]; then
+  mkdir -p backend/tests
+  cp -rn backend/backend/tests/* backend/tests/
+  rm -rf backend/backend
+fi
+
+# Move root execution/ into backend/app/execution/ if present
+if [ -d "execution" ]; then
+  mkdir -p backend/app/execution
+  cp -rn execution/* backend/app/execution/
+  rm -rf execution
+fi
+
+# Move github/ into .github/ if present
+if [ -d "github" ]; then
+  mkdir -p .github
+  cp -rn github/* .github/
+  rm -rf github
+fi
+
+# Remove stray placeholder files if present
+rm -f "Backend Foundation + Security + Structured Logging" "frontend/react"
+
+touch backend/app/__init__.py backend/app/acquisition/__init__.py backend/app/datasets/__init__.py backend/app/benchmarking/__init__.py backend/app/execution/__init__.py backend/tests/__init__.py
+
+echo "Repository paths normalized."
