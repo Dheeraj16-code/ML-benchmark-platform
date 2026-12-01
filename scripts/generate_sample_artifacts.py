@@ -117,5 +117,9 @@ if __name__ == "__main__":
 PYTHONPATH=backend python scripts/generate_sample_artifacts.py
 git pull origin main
 PYTHONPATH=backend python scripts/generate_submission_artifacts.py
+git add artifacts/
+git commit -m "Add generated dataset, benchmark, and load test artifacts"
+git push origin main
+
 
 
