@@ -1,0 +1,54 @@
+.
+├── .env.example
+├── .gitignore
+├── README.md
+├── ARCHITECTURE.md
+├── docker-compose.yml
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── docker-deploy.yml
+├── backend/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── config.py
+│   │   ├── db.py
+│   │   ├── models.py
+│   │   ├── celery_app.py
+│   │   ├── tasks.py
+│   │   ├── main.py
+│   │   ├── logging_utils.py
+│   │   ├── acquisition/
+│   │   │   ├── __init__.py
+│   │   │   ├── engine.py
+│   │   │   └── proxy_manager.py
+│   │   ├── datasets/
+│   │   │   ├── __init__.py
+│   │   │   └── manager.py
+│   │   ├── benchmarking/
+│   │   │   ├── __init__.py
+│   │   │   ├── adapters.py
+│   │   │   └── runner.py
+│   │   └── execution/
+│   │       ├── __init__.py
+│   │       └── reliability_and_load.py
+│   └── tests/
+│       ├── __init__.py
+│       └── test_platform.py
+├── frontend/
+│   ├── Dockerfile
+│   ├── package.json
+│   ├── index.html
+│   ├── vite.config.ts
+│   └── src/
+│       ├── main.tsx
+│       └── App.tsx
+├── scripts/
+│   └── generate_sample_artifacts.py
+└── sample_data/
+    ├── multilingual_eval_sample.jsonl
+    ├── multi_source_330_records.jsonl
+    └── runs/
+        └── artifact_summary.json
