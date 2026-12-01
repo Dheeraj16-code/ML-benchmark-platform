@@ -2,8 +2,9 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,7 @@ from app.tasks import run_demo_job
 
 logger = get_logger("api.main", settings.log_level)
 
-app = FastAPI(title="ML Research & Benchmarking Platform API", version="0.2.0")
+app = FastAPI(title="ML Research & Benchmarking Platform API", version="0.3.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -74,7 +75,7 @@ class LoadSuiteRequest(BaseModel):
 @app.get("/health")
 def health(db: Session = Depends(get_db)) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    db.execute("SELECT 1") if False else db.query(JobRecord).limit(1).all()
+    db.query(JobRecord).limit(1).all()
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
         "status": "ok",
@@ -211,6 +212,20 @@ def preview_dataset(dataset_id: str, limit: int = 10, db: Session = Depends(get_
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@app.get("/datasets/{dataset_id}/export", dependencies=[Depends(verify_api_key)])
+def export_dataset(
+    dataset_id: str,
+    fmt: str = Query(default="jsonl", pattern="^(jsonl|json|csv|parquet)$"),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    mgr = DatasetManager(db=db)
+    try:
+        out_path = mgr.export_dataset(dataset_id=dataset_id, fmt=fmt)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return FileResponse(path=out_path, filename=out_path.split("/")[-1], media_type="application/octet-stream")
+
+
 @app.post("/failures/run-all", dependencies=[Depends(verify_api_key)])
 def run_all_failures(db: Session = Depends(get_db)) -> Dict[str, Any]:
     runner = FailureScenarioRunner(db=db)
@@ -272,3 +287,5 @@ def list_benchmarks(db: Session = Depends(get_db)) -> Dict[str, Any]:
             for r in runs
         ],
     }
+    
+
