@@ -8,3 +8,10 @@ export default defineConfig({
     port: 5173,
   },
 });
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  base: "/ML-benchmark-platform/",
+});
